@@ -16,6 +16,11 @@ DEFAULT_PORT = 502
 CONF_DEMAND_WINDOW = "demand_window"
 DEFAULT_DEMAND_WINDOW = 30  # 嚴謹預設：HA 指令最多重送 30 秒，過後面板變更一律接受
 
+
+def gateway_key(host, port):
+    """網關唯一鍵 (host:port)，用於 config entry unique_id 與 Device 識別符。"""
+    return f"{host}:{port}"
+
 # 通訊參數
 INTER_COMMAND_DELAY = 0.1
 CONST_MAX_BATCH_READ_SIZE = 32

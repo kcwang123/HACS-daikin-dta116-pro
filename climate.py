@@ -174,20 +174,22 @@ class DaikinProAC(ClimateEntity):
         """將無號暫存器轉為有號整數 (最高位為符號位)。bits 可為 8 或 16。"""
         return reg - (1 << bits) if reg & (1 << (bits - 1)) else reg
 
+    def _set_available(self, value):
+        """統一設定 available，僅在狀態翻轉時推送 HA。"""
+        if self._attr_available != value:
+            self._attr_available = value
+            self.async_write_ha_state()
+
     def _count_read_failure(self):
         """讀取失敗計數 +1；達門檻則標 unavailable。"""
         self._fail_count += 1
-        if self._fail_count >= FAIL_THRESHOLD and self._attr_available:
-            self._attr_available = False
-            self.async_write_ha_state()
+        if self._fail_count >= FAIL_THRESHOLD:
+            self._set_available(False)
 
     def _note_read_ok(self):
         """讀取成功：清除失敗計數，若曾 unavailable 則恢復。"""
-        if self._fail_count != 0:
-            self._fail_count = 0
-        if not self._attr_available:
-            self._attr_available = True
-            self.async_write_ha_state()
+        self._fail_count = 0
+        self._set_available(True)
 
     def _init_features(self):
         """防禦性功能初始化：確保所有機型都能在 HA UI 正常顯示"""
@@ -267,15 +269,11 @@ class DaikinProAC(ClimateEntity):
             if comm_error:
                 # 該內機通信異常 → 標離線（明確信號，立即處理）
                 self._fail_count = 0
-                if self._attr_available:
-                    self._attr_available = False
-                    self.async_write_ha_state()
+                self._set_available(False)
                 return
 
             # 通訊正常 → 確保 available
-            if not self._attr_available:
-                self._attr_available = True
-                self.async_write_ha_state()
+            self._set_available(True)
 
             if just_wrote:
                 # 剛寫入完，跳過沉重的狀態暫存器讀取（狀態已由寫入結果更新）

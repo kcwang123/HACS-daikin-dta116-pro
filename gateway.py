@@ -6,7 +6,7 @@ from pymodbus.exceptions import ModbusException
 
 from .const import (
     INTER_COMMAND_DELAY, CONST_MAX_BATCH_READ_SIZE,
-    CAP_FAN_ONLY, CAP_COOL, CAP_HEAT,
+    CAP_FAN_ONLY, CAP_COOL, CAP_HEAT, gateway_key,
 )
 from .register_map import parse_unit_id, caps_addr, ctrl_addr
 
@@ -68,7 +68,7 @@ class DaikinGateway:
         self._port = port
         self._name = name
         # 保證唯一的網關鍵（host:port），用於 Device 識別符，避免同名網關撞車
-        self.unique_key = f"{host}:{port}"
+        self.unique_key = gateway_key(host, port)
         self._slave_id = 1
         self._debug_enabled = debug_enabled
         self._debug_unit_ids = debug_unit_ids or []

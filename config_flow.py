@@ -9,7 +9,7 @@ from homeassistant.core import callback
 from .const import (
     DOMAIN, CONF_HOST, CONF_PORT, CONF_NAME, DEFAULT_PORT,
     CONF_DEMAND_WINDOW, DEFAULT_DEMAND_WINDOW,
-    CONF_DEBUG_ENABLED, CONF_DEBUG_UNIT_IDS,
+    CONF_DEBUG_ENABLED, CONF_DEBUG_UNIT_IDS, gateway_key,
 )
 from .gateway import DaikinGateway
 
@@ -25,7 +25,7 @@ class DaikinConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         errors = {}
         if user_input is not None:
             # 以 host:port 作為唯一鍵，避免重複加入同一台網關
-            unique_id = f"{user_input[CONF_HOST]}:{user_input[CONF_PORT]}"
+            unique_id = gateway_key(user_input[CONF_HOST], user_input[CONF_PORT])
             await self.async_set_unique_id(unique_id)
             self._abort_if_unique_id_configured()
 

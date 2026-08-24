@@ -14,11 +14,9 @@ _LOGGER = logging.getLogger(__name__)
 
 
 def _parse_ids(raw):
-    """將 options 中的 debug_unit_ids（字串或列表）轉成乾淨的列表。"""
+    """將 options 中的 debug_unit_ids（逗號分隔字串）轉成乾淨的列表。"""
     if not raw:
         return []
-    if isinstance(raw, list):
-        return [str(x).strip() for x in raw if str(x).strip()]
     return [x.strip() for x in str(raw).split(",") if x.strip()]
 
 
