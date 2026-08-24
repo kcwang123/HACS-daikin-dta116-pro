@@ -1,0 +1,10 @@
+broadcast_off:
+  name: Smart Broadcast Off
+  description: 智慧批次關閉指定網關下的所有冷氣。會先讀取狀態，僅針對「開啟中」的設備發送關機指令，以極大化保護內機 EEPROM 壽命。
+  fields:
+    gateway_name:
+      name: Gateway Name
+      description: 在 configuration.yaml 中定義的網關名稱。
+      required: true
+      selector:
+        text:
