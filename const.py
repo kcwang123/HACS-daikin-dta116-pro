@@ -10,6 +10,9 @@ CONF_DEBUG_UNIT_IDS = "debug_unit_ids"
 DOMAIN = "daikin_dta116_pro"
 CONF_GATEWAYS = "gateways"
 CONF_HOST = "host"
+CONF_PORT = "port"
+CONF_NAME = "name"
+DEFAULT_PORT = 502
 CONF_DEMAND_WINDOW = "demand_window"
 DEFAULT_DEMAND_WINDOW = 30  # 嚴謹預設：HA 指令最多重送 30 秒，過後面板變更一律接受
 

@@ -264,11 +264,23 @@ class DaikinGateway:
         if not self._client.connected:
             self._client.connect()
         try:
-            if use_input_registers:
-                result = self._client.read_input_registers(address=address, count=count, device_id=self._slave_id)
-            else:
-                result = self._client.read_holding_registers(address=address, count=count, device_id=self._slave_id)
-            
+            try:
+                # 新版 pymodbus: slave= 參數
+                if use_input_registers:
+                    result = self._client.read_input_registers(
+                        address=address, count=count, slave=self._slave_id)
+                else:
+                    result = self._client.read_holding_registers(
+                        address=address, count=count, slave=self._slave_id)
+            except TypeError:
+                # 舊版 pymodbus: device_id= 參數（版本無關相容）
+                if use_input_registers:
+                    result = self._client.read_input_registers(
+                        address=address, count=count, device_id=self._slave_id)
+                else:
+                    result = self._client.read_holding_registers(
+                        address=address, count=count, device_id=self._slave_id)
+
             if result.isError():
                 self._client.close()
                 return None
@@ -281,9 +293,14 @@ class DaikinGateway:
         if not self._client.connected:
             self._client.connect()
         try:
-            result = self._client.write_registers(address=address, values=values, device_id=self._slave_id)
+            try:
+                result = self._client.write_registers(
+                    address=address, values=values, slave=self._slave_id)
+            except TypeError:
+                result = self._client.write_registers(
+                    address=address, values=values, device_id=self._slave_id)
             if result.isError():
-                self._client.close() 
+                self._client.close()
                 return False
             return True
         except Exception as e:

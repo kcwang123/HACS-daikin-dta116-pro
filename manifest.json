@@ -1,10 +1,11 @@
 {
   "domain": "daikin_dta116_pro",
   "name": "Daikin DTA116 Pro (Modbus)",
-  "version": "1.0.4",
+  "version": "1.1.0",
   "documentation": "https://github.com/your_repo/daikin_dta116_pro",
-  "requirements": [],
+  "requirements": ["pymodbus>=3.0.0"],
   "dependencies": [],
+  "config_flow": true,
   "codeowners": ["@your_name"],
   "iot_class": "local_polling"
 }

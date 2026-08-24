@@ -1,0 +1,34 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Daikin DTA116 Pro",
+        "description": "設定 DTA116 Modbus 網關。若網關暫時離線也能先建立，稍後背景探索。",
+        "data": {
+          "host": "主機位址 (Host / IP)",
+          "port": "連接埠 (預設 502)",
+          "name": "網關名稱"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "無法連線到網關"
+    },
+    "abort": {
+      "already_configured": "此網關已設定"
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "進階選項",
+        "description": "調整指令重送視窗與除錯設定",
+        "data": {
+          "demand_window": "指令重送視窗 (秒)",
+          "debug_enabled": "啟用詳細除錯",
+          "debug_unit_ids": "除錯內機清單 (逗號分隔，或 ALL)"
+        }
+      }
+    }
+  }
+}

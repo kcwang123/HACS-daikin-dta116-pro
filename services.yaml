@@ -4,7 +4,26 @@ broadcast_off:
   fields:
     gateway_name:
       name: Gateway Name
-      description: 在 configuration.yaml 中定義的網關名稱。
+      description: 在整合中設定的網關名稱。
       required: true
       selector:
         text:
+
+debug_dump:
+  name: Debug Dump
+  description: 傾印指定內機（或所有內機）的原始暫存器與解析欄位，結果推送到 HA 通知頁，並回傳資料供自動化使用。
+  fields:
+    entity_id:
+      name: Entity ID
+      description: 要檢查的 climate 實體（亦可傳列表）。與 all 互斥。
+      required: false
+      selector:
+        entity:
+          integration: daikin_dta116_pro
+          domain: climate
+    all:
+      name: All units
+      description: 傾印此整合下的所有內機。
+      required: false
+      selector:
+        boolean:

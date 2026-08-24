@@ -6,6 +6,7 @@ from datetime import timedelta
 from homeassistant.components.climate import ClimateEntity, ClimateEntityFeature
 from homeassistant.const import UnitOfTemperature, ATTR_TEMPERATURE, PRECISION_TENTHS
 from homeassistant.components.climate.const import HVACMode, FAN_AUTO, SWING_ON
+from homeassistant.helpers.entity import DeviceInfo
 
 from .const import (
     DAIKIN_TO_HA_STATE, HA_STATE_TO_DAIKIN,
@@ -13,8 +14,9 @@ from .const import (
     SWING_POS_1, SWING_POS_2, SWING_POS_3, SWING_POS_4, SWING_POS_5, SWING_STOP,
     CAP_FAN_ONLY, CAP_COOL, CAP_HEAT, CAP_AUTO, CAP_DRY,
     CAP_SWING_AUTO, CAP_SWING_SETTING, CAP_FAN_ADJUSTABLE,
+    DOMAIN,
 )
-from .register_map import parse_unit_id, ctrl_addr, status_addr, comm_status_index
+from .register_map import parse_unit_id, ctrl_addr, status_addr, comm_status_index, caps_addr
 
 # 依手冊風量段數定義，動態產生每台內機的風速選項與 raw 對照
 # 段數(steps) = (caps >> 12) & 0x07 ; raw 值依手冊 4-2-2 風量段數表
@@ -45,12 +47,30 @@ SCAN_INTERVAL = timedelta(seconds=15)
 # 超過視窗仍不符，一律視為面板/外部手動變更，直接接受，不再 fallback 重送。
 DEMAND_WINDOW = 30
 
-async def async_setup_platform(hass, config, async_add_entities, discovery_info=None):
-    """Set up the Daikin AC entities."""
-    if discovery_info:
-        gateway = discovery_info["gateway"]
-        units = discovery_info["units"]
-        async_add_entities([DaikinProAC(gateway, u) for u in units])
+# 連續讀取失敗達此次數才標 unavailable（約 5 * 15s = 75s）
+FAIL_THRESHOLD = 5
+
+
+async def async_setup_entry(hass, entry, async_add_entities):
+    """Set up Daikin AC entities from a config entry (background discovery)."""
+    gateway = hass.data[DOMAIN]["entry_gw"].get(entry.entry_id)
+    if gateway is None:
+        return False
+
+    async def _discover():
+        units = await gateway.discover_units()
+        if units:
+            new_entities = [DaikinProAC(gateway, u) for u in units]
+            async_add_entities(new_entities)
+            hass.data[DOMAIN]["entities"].setdefault(entry.entry_id, []).extend(new_entities)
+            _LOGGER.info("%s discovered %s units.", gateway.name, len(units))
+        else:
+            _LOGGER.warning("Gateway '%s' responded but no units were discovered.", gateway.name)
+
+    # 背景探索：避免 HA 啟動被網關連線卡住
+    hass.async_create_task(_discover())
+    return True
+
 
 class DaikinProAC(ClimateEntity):
     """Daikin AC Entity via DTA116 Modbus Gateway."""
@@ -63,21 +83,21 @@ class DaikinProAC(ClimateEntity):
         self._gateway = gateway
         self._unit_id = unit_data["id"]
         self._caps = unit_data.get("capabilities", 0xFFFF)
-        
+
         g_idx, u_idx = parse_unit_id(self._unit_id)
         self._g_idx = g_idx
         self._u_idx = u_idx
-        
+
         # 讀取與寫入地址偏移計算
         self._addr_read = status_addr(g_idx, u_idx)
         self._addr_write_base = ctrl_addr(g_idx, u_idx)
-        
+
         self._attr_unique_id = f"{gateway.name}_{self._unit_id}".replace(" ", "_")
         self._attr_name = f"{gateway.name} {self._unit_id}"
         self._log_prefix = f"[{gateway.name}] [{self._unit_id}]"
-        
+
         self._attr_hvac_mode = HVACMode.OFF
-        self._attr_fan_mode = FAN_AUTO 
+        self._attr_fan_mode = FAN_AUTO
         self._attr_swing_mode = SWING_STOP
         self._attr_target_temperature = 25.0
         self._attr_min_temp = 16.0
@@ -88,8 +108,13 @@ class DaikinProAC(ClimateEntity):
         self._demand_deadline = 0  # 持續重送的截止時間 (time.time() + 本機 demand_window)
         self._cmd_baseline = None  # HA 下指令「前」的實機狀態
         self._pending_confirm = False  # 指令尚未被輪詢確認生效 → 仍在「爭奪控制權」階段
-        # 指令重送視窗：來自 configuration.yaml 的 demand_window，缺省用嚴謹預設值
+        # 指令重送視窗：來自 options 的 demand_window，缺省用嚴謹預設值
         self._demand_window = getattr(self._gateway, "demand_window", DEMAND_WINDOW)
+
+        # 可用性失敗計數
+        self._fail_count = 0
+        # 記住最後一次非 OFF 模式（async_turn_on 使用）
+        self._last_mode = HVACMode.COOL
 
         # 額外監控參數 (手冊 32001~32006，透過 extra_state_attributes 暴露)
         self._attr_force_stop = False
@@ -108,6 +133,16 @@ class DaikinProAC(ClimateEntity):
 
         self._init_features()
 
+    @property
+    def device_info(self):
+        """將內機掛載到所屬網關 Device 之下（unique_id 不變，原有設定保留）。"""
+        return DeviceInfo(
+            identifiers={(DOMAIN, self._gateway.name)},
+            name=self._gateway.name,
+            manufacturer="Daikin",
+            model="DTA116A621 Modbus Gateway",
+        )
+
     def _init_temp_limits(self, caps_full):
         """解析 31002/31003 的製冷/製熱溫度上下限 (F5)"""
         try:
@@ -122,11 +157,7 @@ class DaikinProAC(ClimateEntity):
             self._attr_max_temp = 30.0
 
     def _dbg(self, msg, *args):
-        """詳細 debug log，依 configuration.yaml 的 debug_unit_ids 陣列鎖定多台：
-        - debug_enabled=false               -> 關閉
-        - debug_unit_ids: []                -> 關閉
-        - debug_unit_ids: ["ALL"]           -> 全部內機
-        - debug_unit_ids: ["1-03","2-05"]   -> 只對清單內內機輸出 (INFO 等級，立即可見)"""
+        """詳細 debug log，依 options 的 debug_unit_ids 陣列鎖定多台"""
         if self._gateway.is_debug_enabled(self._unit_id):
             _LOGGER.info(msg, *args)
 
@@ -134,6 +165,21 @@ class DaikinProAC(ClimateEntity):
     def _to_signed(reg, bits=16):
         """將無號暫存器轉為有號整數 (最高位為符號位)。bits 可為 8 或 16。"""
         return reg - (1 << bits) if reg & (1 << (bits - 1)) else reg
+
+    def _register_failure(self):
+        """讀取失敗計數 +1；達門檻則標 unavailable。"""
+        self._fail_count += 1
+        if self._fail_count >= FAIL_THRESHOLD and self._attr_available:
+            self._attr_available = False
+            self.async_write_ha_state()
+
+    def _register_success(self):
+        """讀取成功：清除失敗計數，若曾 unavailable 則恢復。"""
+        if self._fail_count != 0:
+            self._fail_count = 0
+        if not self._attr_available:
+            self._attr_available = True
+            self.async_write_ha_state()
 
     def _init_features(self):
         """防禦性功能初始化：確保所有機型都能在 HA UI 正常顯示"""
@@ -144,22 +190,20 @@ class DaikinProAC(ClimateEntity):
         if self._caps & CAP_HEAT: self._attr_hvac_modes.append(HVACMode.HEAT)
         if self._caps & CAP_AUTO: self._attr_hvac_modes.append(HVACMode.AUTO)
         if self._caps & CAP_DRY: self._attr_hvac_modes.append(HVACMode.DRY)
-        
+
         # 2. 風速初始化 (依段數動態產生，對照手冊風量編碼表)
-        # 31001 bit15 = 是否能調節風速；bit12-14 = 風速段數 0~5 (6/7 無資料/無段)
         fan_adjustable = 1 if self._caps & CAP_FAN_ADJUSTABLE else 0
         steps = (self._caps >> 12) & 0x07
         if not fan_adjustable or steps in (0, 6, 7):
-            # 不可調風速或無段：只給 Auto
             self._fan_to_daikin = {FAN_AUTO: 0}
             self._daikin_to_fan = {0: FAN_AUTO}
             self._attr_fan_modes = [FAN_AUTO]
         else:
             fan_defs = SEGMENT_FAN.get(steps, SEGMENT_FAN[3])
             self._fan_to_daikin = {lbl: raw for lbl, raw in fan_defs}
-            self._daikin_to_fan = {raw: lbl for lbl, raw in fan_defs}
+            self._daikin_to_fan = {raw: lbl for raw, lbl in fan_defs}
             self._attr_fan_modes = list(self._fan_to_daikin.keys())
-        
+
         # 3. 擺葉初始化 (bit11=風向設定；bit7=風向自動，決定是否提供 SWING_ON)
         if self._caps & CAP_SWING_SETTING:
             swing_steps = (self._caps >> 8) & 0x07
@@ -174,15 +218,15 @@ class DaikinProAC(ClimateEntity):
             self._attr_swing_modes = []
 
         self._attr_supported_features = (
-            ClimateEntityFeature.TARGET_TEMPERATURE | 
-            ClimateEntityFeature.FAN_MODE | 
-            ClimateEntityFeature.TURN_OFF | 
+            ClimateEntityFeature.TARGET_TEMPERATURE |
+            ClimateEntityFeature.FAN_MODE |
+            ClimateEntityFeature.TURN_OFF |
             ClimateEntityFeature.TURN_ON
         )
         if self._attr_swing_modes:
             self._attr_supported_features |= ClimateEntityFeature.SWING_MODE
 
-        _LOGGER.info("%s Features Initialized: Steps=%s, FanModes=%s", 
+        _LOGGER.info("%s Features Initialized: Steps=%s, FanModes=%s",
                      self._log_prefix, steps, self._attr_fan_modes)
 
     @property
@@ -201,44 +245,55 @@ class DaikinProAC(ClimateEntity):
 
     async def async_update(self):
         """讀取狀態並進行動態數據校準"""
-        if time.time() - self._last_write_time < 5: return
+        # 寫入後 5 秒內只跳過「暫存器讀取」，仍照常評估 available/通訊狀態
+        just_wrote = time.time() - self._last_write_time < 5
 
         try:
-            # F4: 離線 / 通訊偵測。僅以「通訊狀態 bit」(30006+) 作為硬性離線依據，
-            # 就緒/連接位元易誤判故不作硬閘。狀態讀取失敗(30001~30009)時不阻擋、
-            # 不標離線，仍繼續讀 32001，避免因該筆讀不到而讓整台冷氣「讀不進來」。
+            # F4: 離線 / 通訊偵測（30006+ 通訊狀態 bit）
             status = await self._gateway.get_gateway_status()
-            if status is not None:
-                # 手冊 4-1-3 (30006+): bit=1 表示「通信異常」，bit=0 表示「通信正常」。
-                # 注意是負邏輯，與連接狀態(30002+, bit=1=已連接)相反。
-                comm_error = (status[comm_status_index(self._g_idx)] >> self._u_idx) & 0x01
-                if comm_error:
-                    # 該內機通信異常 → 標離線
-                    if self._attr_available:
-                        self._attr_available = False
-                        self.async_write_ha_state()
-                    return
-                if not self._attr_available:
-                    self._attr_available = True
+            if status is None:
+                self._register_failure()
+                return
+
+            comm_error = (status[comm_status_index(self._g_idx)] >> self._u_idx) & 0x01
+            if comm_error:
+                # 該內機通信異常 → 標離線（明確信號，立即處理）
+                self._fail_count = 0
+                if self._attr_available:
+                    self._attr_available = False
                     self.async_write_ha_state()
+                return
+
+            # 通訊正常 → 確保 available
+            if not self._attr_available:
+                self._attr_available = True
+                self.async_write_ha_state()
+
+            if just_wrote:
+                # 剛寫入完，跳過沉重的狀態暫存器讀取（狀態已由寫入結果更新）
+                return
 
             regs = await self._gateway.safe_read_input_registers(address=self._addr_read, count=6)
-            if not regs: return
+            if not regs:
+                self._register_failure()
+                return
+
+            # 成功讀到即時狀態
+            self._register_success()
 
             # [L1 DEBUG SWITCH]
-            self._dbg("%s [POLL READ] Addr: %s, Raw Regs: %s, Hex: %s", 
+            self._dbg("%s [POLL READ] Addr: %s, Raw Regs: %s, Hex: %s",
                       self._log_prefix, self._addr_read, regs, [hex(r) for r in regs])
 
             reg0 = regs[0]
             is_on = reg0 & 1
-            
+
             # --- 風速解析與強制校準 (依段數對照表) ---
             f_raw = (reg0 >> 12) & 0x07
             fan_str = self._daikin_to_fan.get(f_raw)
             if fan_str and fan_str in self._attr_fan_modes:
                 self._attr_fan_mode = fan_str
             else:
-                # 讀回不合法風速時，映射到預設值，避免 HA 噴錯
                 self._attr_fan_mode = self._attr_fan_modes[0]
 
             # 擺葉狀態解析 (bit11=風向自動, bit8-10=風向位置)
@@ -250,7 +305,7 @@ class DaikinProAC(ClimateEntity):
                 swing_str = DAIKIN_TO_HA_SWING.get(s_raw, SWING_STOP)
             if swing_str in self._attr_swing_modes:
                 self._attr_swing_mode = swing_str
-            
+
             # 模式、設定溫度、目前溫度 (溫度為有號 16 位)
             d_mode = regs[1] & 0x0F
             self._attr_hvac_mode = DAIKIN_TO_HA_STATE.get(d_mode, HVACMode.FAN_ONLY) if is_on else HVACMode.OFF
@@ -273,8 +328,7 @@ class DaikinProAC(ClimateEntity):
                 self._attr_error_code = ""
             self._attr_temp_sensor_error = bool((regs[5] >> 8) & 0x01)
 
-            # DIII-NET 持續 demand：若實機回報與最近下達狀態不同，重送完整控制封包。
-            # 這可避免風速/風向接受一次性命令後，在下一輪狀態同步時退回舊值。
+            # HA 指令確認 / 持續 demand（面板優先，不 fallback）
             if self._desired_ctrl is not None:
                 desired_mode, desired_fan, desired_swing, desired_temp = self._desired_ctrl
                 actual_state = (
@@ -290,10 +344,10 @@ class DaikinProAC(ClimateEntity):
                     round(desired_temp, 1),
                 )
                 if actual_state == desired_state:
-                    # 指令已確認生效 → HA 交出控制權，之後面板變更一律接受，不再 fallback
+                    # 指令已確認生效 → HA 交出控制權，之後面板變更一律接受
                     self._pending_confirm = False
                 elif self._pending_confirm and time.time() < self._demand_deadline:
-                    # 尚未確認生效且在視窗內：實機把指令退回，重送一次（demand 不重置確認狀態）
+                    # 尚未確認生效且在視窗內：實機把指令退回，重送一次
                     await self._push_full_state(
                         desired_mode, desired_fan, desired_swing, desired_temp,
                         demand=True,
@@ -305,6 +359,7 @@ class DaikinProAC(ClimateEntity):
                     self._pending_confirm = False
 
         except Exception as e:
+            self._register_failure()
             _LOGGER.debug("%s Update polling failed (Proxy busy?): %s", self._log_prefix, e)
 
     # --- 以下控制邏輯 ---
@@ -336,7 +391,6 @@ class DaikinProAC(ClimateEntity):
         # 僅在「使用者/HA 主動下指令」(非 demand 重送) 時才記錄基準狀態與刷新重送視窗，
         # 避免 demand 重送本身不斷延後視窗而變成永久強制。
         if not demand:
-            # 記錄下指令前的實機狀態，作為後續判斷「退回」與「面板手動變更」的依據
             self._cmd_baseline = (
                 self._attr_hvac_mode, self._attr_fan_mode,
                 self._attr_swing_mode, round(self._attr_target_temperature, 1),
@@ -354,11 +408,11 @@ class DaikinProAC(ClimateEntity):
         is_on = hvac_mode != HVACMode.OFF
         target_mode = hvac_mode if is_on else self._attr_hvac_mode
         # 若失去模式記憶，預設回送風，避免產生不合法 Enum
-        if target_mode == HVACMode.OFF: 
+        if target_mode == HVACMode.OFF:
             target_mode = HVACMode.FAN_ONLY
-            
+
         final_fan = FAN_AUTO if target_mode == HVACMode.DRY else fan_mode
-        
+
         val_ctrl = self._build_packet_ctrl(is_on, target_mode, final_fan, swing_mode)
         val_mode = self._build_packet_mode(target_mode)
         val_temp = int(temp_val * 10) & 0xFFFF
@@ -371,33 +425,32 @@ class DaikinProAC(ClimateEntity):
         curr_is_on = self._attr_hvac_mode != HVACMode.OFF
         curr_target_mode = self._attr_hvac_mode if curr_is_on else HVACMode.FAN_ONLY
         curr_fan = FAN_AUTO if curr_target_mode == HVACMode.DRY else self._attr_fan_mode
-        
+
         curr_ctrl = self._build_packet_ctrl(curr_is_on, curr_target_mode, curr_fan, self._attr_swing_mode)
         curr_mode = self._build_packet_mode(curr_target_mode)
         curr_temp = int(self._attr_target_temperature * 10) & 0xFFFF
         curr_payload = [curr_ctrl, curr_mode, curr_temp]
 
         # --- 3. 發射邏輯 ---
-        # 若目標狀態與 HA 認知的物理狀態不同，先寫入一次物理狀態對齊緩衝區，迫使產生 State Transition
         if payload != curr_payload:
             self._dbg("%s [JIT SYNC] Aligning Holding Regs: %s", self._log_prefix, curr_payload)
             await self._gateway.safe_write_registers(self._addr_write_base, curr_payload)
-            await asyncio.sleep(0.15) # 給予 DTA116 處理時間
+            await asyncio.sleep(0.15)  # 給予 DTA116 處理時間
 
         self._dbg(
             "%s [WRITE INIT] Addr: %s, Target Payload: %s, Hex: [Ctrl: %s, Mode: %s, Temp: %s]",
             self._log_prefix, self._addr_write_base, payload,
             hex(val_ctrl), hex(val_mode), hex(val_temp)
         )
-        
+
         # 更新時間鎖定，阻擋後續 Task
-        self._last_write_time = time.time() 
+        self._last_write_time = time.time()
         write_success = await self._gateway.safe_write_registers(self._addr_write_base, payload)
-        
+
         self._dbg("%s [WRITE RESULT] Success: %s", self._log_prefix, write_success)
 
         if write_success:
-            # Q4: 寫入後回讀 32001 狀態鏡像驗證 (跳過快取)
+            # 寫入後回讀 32001 狀態鏡像驗證 (跳過快取)
             await asyncio.sleep(0.7)
             verify = await self._gateway.safe_read_input_registers(self._addr_read, 6, force=True)
             if verify and not self._verify_state(verify, hvac_mode, final_fan, swing_mode, temp_val):
@@ -405,6 +458,10 @@ class DaikinProAC(ClimateEntity):
                     "%s Write verified but state mismatch (AC may not have applied): mode=%s fan=%s swing=%s temp=%s",
                     self._log_prefix, hvac_mode, final_fan, swing_mode, temp_val,
                 )
+
+            # 記住最後一次非 OFF 模式（供 async_turn_on 使用）
+            if hvac_mode != HVACMode.OFF:
+                self._last_mode = hvac_mode
 
             self._attr_hvac_mode = hvac_mode
             self._attr_fan_mode = final_fan
@@ -415,7 +472,7 @@ class DaikinProAC(ClimateEntity):
         return False
 
     def _verify_state(self, regs, hvac_mode, final_fan, swing_mode, temp_val):
-        """比對 32001 狀態鏡像與預期指令 (Q4 回讀驗證)"""
+        """比對 32001 狀態鏡像與預期指令 (回讀驗證)"""
         reg0 = regs[0]
         reg1 = regs[1]
         is_on = hvac_mode != HVACMode.OFF
@@ -444,12 +501,47 @@ class DaikinProAC(ClimateEntity):
             return False
         return True
 
+    async def async_debug_dump(self):
+        """傾印該內機的原始暫存器與解析欄位（供 debug_dump 服務 / diagnostics 使用）。"""
+        caps = await self._gateway.safe_read_input_registers(
+            caps_addr(self._g_idx, self._u_idx), 3, force=True)
+        regs = await self._gateway.safe_read_input_registers(self._addr_read, 6, force=True)
+        out = {"unit_id": self._unit_id}
+        if caps:
+            out["caps_raw"] = list(caps)
+            out["caps_parsed"] = {
+                "capabilities_word": caps[0],
+                "caps_31002": caps[1],
+                "caps_31003": caps[2],
+            }
+        if regs:
+            out["status_raw"] = list(regs)
+            is_on = regs[0] & 1
+            out["status_parsed"] = {
+                "is_on": bool(is_on),
+                "mode_raw": regs[1] & 0x0F,
+                "target_temperature": self._to_signed(regs[2]) / 10.0,
+                "current_temperature": self._to_signed(regs[4]) / 10.0,
+                "fan_raw": (regs[0] >> 12) & 0x07,
+                "swing_raw": (regs[0] >> 8) & 0x07,
+                "force_stop": bool((regs[0] >> 2) & 0x01),
+                "filter_status": (regs[1] >> 4) & 0x0F,
+                "outdoor_mode": {0: "fan_only", 1: "heat", 2: "cool"}.get((regs[1] >> 8) & 0x0F),
+                "cool_heat_authority": (regs[1] >> 14) & 0x03,
+                "fault": bool((regs[3] >> 9) & 0x01),
+                "warning": bool((regs[3] >> 10) & 0x01),
+                "error_code_raw": ((regs[3] >> 4) & 0x1F, regs[3] & 0x0F),
+                "temp_sensor_error": bool((regs[5] >> 8) & 0x01),
+            }
+        return out
+
     async def async_set_hvac_mode(self, hvac_mode):
         await self._push_full_state(hvac_mode, self._attr_fan_mode, self._attr_swing_mode, self._attr_target_temperature)
 
     async def async_set_temperature(self, **kwargs):
         temp = kwargs.get(ATTR_TEMPERATURE)
-        if temp: await self._push_full_state(self._attr_hvac_mode, self._attr_fan_mode, self._attr_swing_mode, temp)
+        if temp:
+            await self._push_full_state(self._attr_hvac_mode, self._attr_fan_mode, self._attr_swing_mode, temp)
 
     async def async_set_fan_mode(self, fan_mode):
         await self._push_full_state(self._attr_hvac_mode, fan_mode, self._attr_swing_mode, self._attr_target_temperature)
@@ -457,7 +549,10 @@ class DaikinProAC(ClimateEntity):
     async def async_set_swing_mode(self, swing_mode):
         await self._push_full_state(self._attr_hvac_mode, self._attr_fan_mode, swing_mode, self._attr_target_temperature)
 
-    async def async_turn_off(self): await self.async_set_hvac_mode(HVACMode.OFF)
-    async def async_turn_on(self): 
-        mode = HVACMode.COOL if self._attr_hvac_mode == HVACMode.OFF else self._attr_hvac_mode
+    async def async_turn_off(self):
+        await self.async_set_hvac_mode(HVACMode.OFF)
+
+    async def async_turn_on(self):
+        # 記住最後一次非 OFF 模式，點開回到該模式而非永遠 COOL
+        mode = self._last_mode if self._attr_hvac_mode == HVACMode.OFF else self._attr_hvac_mode
         await self.async_set_hvac_mode(mode)
