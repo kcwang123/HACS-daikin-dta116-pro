@@ -67,6 +67,8 @@ class DaikinGateway:
         self._host = host
         self._port = port
         self._name = name
+        # 保證唯一的網關鍵（host:port），用於 Device 識別符，避免同名網關撞車
+        self.unique_key = f"{host}:{port}"
         self._slave_id = 1
         self._debug_enabled = debug_enabled
         self._debug_unit_ids = debug_unit_ids or []
@@ -260,27 +262,20 @@ class DaikinGateway:
                 success = False
         return success
 
+    def _with_slave_compat(self, fn, **kwargs):
+        """版本無關呼叫：先試新版 pymodbus 的 slave=，失敗再退舊版 device_id=。"""
+        try:
+            return fn(slave=self._slave_id, **kwargs)
+        except TypeError:
+            return fn(device_id=self._slave_id, **kwargs)
+
     def _read_sync(self, address, count, use_input_registers=False):
         if not self._client.connected:
             self._client.connect()
         try:
-            try:
-                # 新版 pymodbus: slave= 參數
-                if use_input_registers:
-                    result = self._client.read_input_registers(
-                        address=address, count=count, slave=self._slave_id)
-                else:
-                    result = self._client.read_holding_registers(
-                        address=address, count=count, slave=self._slave_id)
-            except TypeError:
-                # 舊版 pymodbus: device_id= 參數（版本無關相容）
-                if use_input_registers:
-                    result = self._client.read_input_registers(
-                        address=address, count=count, device_id=self._slave_id)
-                else:
-                    result = self._client.read_holding_registers(
-                        address=address, count=count, device_id=self._slave_id)
-
+            fn = (self._client.read_input_registers
+                  if use_input_registers else self._client.read_holding_registers)
+            result = self._with_slave_compat(fn, address=address, count=count)
             if result.isError():
                 self._client.close()
                 return None
@@ -293,12 +288,8 @@ class DaikinGateway:
         if not self._client.connected:
             self._client.connect()
         try:
-            try:
-                result = self._client.write_registers(
-                    address=address, values=values, slave=self._slave_id)
-            except TypeError:
-                result = self._client.write_registers(
-                    address=address, values=values, device_id=self._slave_id)
+            result = self._with_slave_compat(
+                self._client.write_registers, address=address, values=values)
             if result.isError():
                 self._client.close()
                 return False

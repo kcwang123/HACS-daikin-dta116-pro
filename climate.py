@@ -58,7 +58,12 @@ async def async_setup_entry(hass, entry, async_add_entities):
         return False
 
     async def _discover():
+        # 若 entry 已在探索完成前被卸載（reload），不再加入實體
+        if entry.entry_id not in hass.data[DOMAIN]["entry_gw"]:
+            return
         units = await gateway.discover_units()
+        if entry.entry_id not in hass.data[DOMAIN]["entry_gw"]:
+            return
         if units:
             new_entities = [DaikinProAC(gateway, u) for u in units]
             async_add_entities(new_entities)
@@ -67,8 +72,9 @@ async def async_setup_entry(hass, entry, async_add_entities):
         else:
             _LOGGER.warning("Gateway '%s' responded but no units were discovered.", gateway.name)
 
-    # 背景探索：避免 HA 啟動被網關連線卡住
-    hass.async_create_task(_discover())
+    # 背景探索：避免 HA 啟動被網關連線卡住；task 存起來供 unload 取消
+    task = hass.async_create_task(_discover())
+    hass.data[DOMAIN].setdefault("tasks", {})[entry.entry_id] = task
     return True
 
 
@@ -135,9 +141,11 @@ class DaikinProAC(ClimateEntity):
 
     @property
     def device_info(self):
-        """將內機掛載到所屬網關 Device 之下（unique_id 不變，原有設定保留）。"""
+        """將內機掛載到所屬網關 Device 之下。
+        Device 識別符用 gateway.unique_key (host:port) 保證唯一，
+        即使兩台網關被取了同名也不會合併；entity unique_id 仍用 name_unit 以保留舊設定。"""
         return DeviceInfo(
-            identifiers={(DOMAIN, self._gateway.name)},
+            identifiers={(DOMAIN, self._gateway.unique_key)},
             name=self._gateway.name,
             manufacturer="Daikin",
             model="DTA116A621 Modbus Gateway",
@@ -166,14 +174,14 @@ class DaikinProAC(ClimateEntity):
         """將無號暫存器轉為有號整數 (最高位為符號位)。bits 可為 8 或 16。"""
         return reg - (1 << bits) if reg & (1 << (bits - 1)) else reg
 
-    def _register_failure(self):
+    def _count_read_failure(self):
         """讀取失敗計數 +1；達門檻則標 unavailable。"""
         self._fail_count += 1
         if self._fail_count >= FAIL_THRESHOLD and self._attr_available:
             self._attr_available = False
             self.async_write_ha_state()
 
-    def _register_success(self):
+    def _note_read_ok(self):
         """讀取成功：清除失敗計數，若曾 unavailable 則恢復。"""
         if self._fail_count != 0:
             self._fail_count = 0
@@ -252,7 +260,7 @@ class DaikinProAC(ClimateEntity):
             # F4: 離線 / 通訊偵測（30006+ 通訊狀態 bit）
             status = await self._gateway.get_gateway_status()
             if status is None:
-                self._register_failure()
+                self._count_read_failure()
                 return
 
             comm_error = (status[comm_status_index(self._g_idx)] >> self._u_idx) & 0x01
@@ -275,11 +283,11 @@ class DaikinProAC(ClimateEntity):
 
             regs = await self._gateway.safe_read_input_registers(address=self._addr_read, count=6)
             if not regs:
-                self._register_failure()
+                self._count_read_failure()
                 return
 
             # 成功讀到即時狀態
-            self._register_success()
+            self._note_read_ok()
 
             # [L1 DEBUG SWITCH]
             self._dbg("%s [POLL READ] Addr: %s, Raw Regs: %s, Hex: %s",
@@ -359,7 +367,7 @@ class DaikinProAC(ClimateEntity):
                     self._pending_confirm = False
 
         except Exception as e:
-            self._register_failure()
+            self._count_read_failure()
             _LOGGER.debug("%s Update polling failed (Proxy busy?): %s", self._log_prefix, e)
 
     # --- 以下控制邏輯 ---
@@ -503,10 +511,15 @@ class DaikinProAC(ClimateEntity):
 
     async def async_debug_dump(self):
         """傾印該內機的原始暫存器與解析欄位（供 debug_dump 服務 / diagnostics 使用）。"""
-        caps = await self._gateway.safe_read_input_registers(
-            caps_addr(self._g_idx, self._u_idx), 3, force=True)
-        regs = await self._gateway.safe_read_input_registers(self._addr_read, 6, force=True)
         out = {"unit_id": self._unit_id}
+        try:
+            caps = await self._gateway.safe_read_input_registers(
+                caps_addr(self._g_idx, self._u_idx), 3, force=True)
+            regs = await self._gateway.safe_read_input_registers(self._addr_read, 6, force=True)
+        except Exception as err:  # noqa: BLE001
+            out["error"] = f"read failed: {err}"
+            return out
+
         if caps:
             out["caps_raw"] = list(caps)
             out["caps_parsed"] = {

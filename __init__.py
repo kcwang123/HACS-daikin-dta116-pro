@@ -22,6 +22,22 @@ def _parse_ids(raw):
     return [x.strip() for x in str(raw).split(",") if x.strip()]
 
 
+def _iter_entities(hass):
+    """展平所有網關下的內機實體。"""
+    entities = []
+    for ents in hass.data[DOMAIN]["entities"].values():
+        entities.extend(ents)
+    return entities
+
+
+async def _safe_dump(entity):
+    """安全傾印單一實體，失敗也回傳錯誤資訊而非拋例外。"""
+    try:
+        return await entity.async_debug_dump()
+    except Exception as err:  # noqa: BLE001
+        return {"error": str(err), "unit_id": getattr(entity, "_unit_id", "?")}
+
+
 def _format_debug(entity, d):
     head = f"\n## {entity.entity_id} ({d.get('unit_id', '?')})"
     if "error" in d:
@@ -58,9 +74,7 @@ async def async_setup(hass: HomeAssistant, config: dict):
     async def handle_debug_dump(call):
         entity_id = call.data.get("entity_id")
         dump_all = call.data.get("all", False)
-        entities = []
-        for ents in hass.data[DOMAIN]["entities"].values():
-            entities.extend(ents)
+        entities = _iter_entities(hass)
 
         if dump_all:
             matched = entities
@@ -73,10 +87,7 @@ async def async_setup(hass: HomeAssistant, config: dict):
         results = []
         lines = [f"# Daikin DTA116 Debug ({len(matched)} units)"]
         for e in matched:
-            try:
-                d = await e.async_debug_dump()
-            except Exception as err:  # noqa: BLE001
-                d = {"error": str(err)}
+            d = await _safe_dump(e)
             results.append(d)
             lines.append(_format_debug(e, d))
 
@@ -119,6 +130,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry):
     """Unload a config entry and close its Modbus client."""
+    # 取消背景探索 task，避免 unload 後仍呼叫 async_add_entities
+    task = hass.data[DOMAIN].get("tasks", {}).pop(entry.entry_id, None)
+    if task is not None and not task.done():
+        task.cancel()
     hass.data[DOMAIN]["entities"].pop(entry.entry_id, None)
     gateway = hass.data[DOMAIN]["entry_gw"].pop(entry.entry_id, None)
     if gateway:
@@ -137,13 +152,9 @@ async def async_get_diagnostics(hass: HomeAssistant, entry: ConfigEntry):
     name = entry.data.get("name")
     gateway = hass.data[DOMAIN]["gateways"].get(name)
     units = []
-    for ents in hass.data[DOMAIN]["entities"].values():
-        for e in ents:
-            if e._gateway is gateway:
-                try:
-                    units.append(await e.async_debug_dump())
-                except Exception as err:  # noqa: BLE001
-                    units.append({"error": str(err)})
+    for e in _iter_entities(hass):
+        if e._gateway is gateway:
+            units.append(await _safe_dump(e))
     return {
         "gateway": name,
         "host": entry.data.get("host"),
