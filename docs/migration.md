@@ -15,8 +15,7 @@
 | `gateways[].host` | UI「主機位址」 |
 | `gateways[].port` | UI「連接埠」(預設 502) |
 | `gateways[].name` | UI「網關名稱」(**必須等於舊 name**；若舊 YAML 沒寫 name，預設 = host) |
-| 頂層 `demand_window` | 整合加好後 → 設定 → 指令重送視窗 |
-| `debug_enabled` / `debug_unit_ids` | 同上 → 啟用詳細除錯 / 除錯內機清單 |
+| `debug_enabled` / `debug_unit_ids` | 整合加好後 → 設定 → 啟用詳細除錯 / 除錯內機清單 |
 
 ## 操作步驟（順序很重要）
 
@@ -25,7 +24,7 @@
 3. **重啟 HA**（讓舊實體變 orphan 但 registry 仍在；不要只 reload YAML）。
 4. 設定 → 裝置與服務 → 新增整合 → 搜 `Daikin DTA116 Pro`，依對照表填入（name 務必相同）。多台網關就加多次。
 5. 內機實體會在幾秒內出現，並自動掛回原本的樓層/位置/群組。
-6. 如需非預設的 `demand_window` 或 debug，進整合的「設定」調整。
+6. 如需 debug 輸出，進整合的「設定」調整。
 
 ## 驗證
 
@@ -36,4 +35,3 @@
 
 - **YAML 沒拔就先加 UI** → 同 unique_id 衝突，HA 可能停用其一。務必「先拔 → 重啟 → 再加」。
 - **名字大小寫/空白不一致** → 接不回舊設定（unique_id 對不上）。
-- `demand_window` 預設就是 30，與舊行為相同，沒改就不用動。

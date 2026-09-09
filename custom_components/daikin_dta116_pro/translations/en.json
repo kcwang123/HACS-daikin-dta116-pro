@@ -22,9 +22,8 @@
     "step": {
       "init": {
         "title": "進階選項",
-        "description": "調整指令重送視窗與除錯設定",
+        "description": "調整除錯設定",
         "data": {
-          "demand_window": "指令重送視窗 (秒)",
           "debug_enabled": "啟用詳細除錯",
           "debug_unit_ids": "除錯內機清單 (逗號分隔，或 ALL)"
         }

@@ -5,7 +5,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.components.persistent_notification import async_create
 
 from .const import (
-    DOMAIN, CONF_DEMAND_WINDOW, DEFAULT_DEMAND_WINDOW,
+    DOMAIN,
     CONF_DEBUG_ENABLED, CONF_DEBUG_UNIT_IDS,
 )
 from .gateway import DaikinGateway
@@ -109,14 +109,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
     host = data["host"]
     port = data.get("port", 502)
     name = data["name"]
-    demand_window = options.get(CONF_DEMAND_WINDOW, DEFAULT_DEMAND_WINDOW)
     debug_enabled = options.get("debug_enabled", False)
     debug_unit_ids = _parse_ids(options.get(CONF_DEBUG_UNIT_IDS, []))
 
     gateway = DaikinGateway(
         hass, host, name, port=port,
         debug_enabled=debug_enabled, debug_unit_ids=debug_unit_ids,
-        demand_window=demand_window,
     )
     hass.data[DOMAIN]["gateways"][name] = gateway
     hass.data[DOMAIN]["entry_gw"][entry.entry_id] = gateway
@@ -157,6 +155,5 @@ async def async_get_diagnostics(hass: HomeAssistant, entry: ConfigEntry):
         "gateway": name,
         "host": entry.data.get("host"),
         "port": entry.data.get("port", 502),
-        "demand_window": entry.options.get(CONF_DEMAND_WINDOW, DEFAULT_DEMAND_WINDOW),
         "units": units,
     }

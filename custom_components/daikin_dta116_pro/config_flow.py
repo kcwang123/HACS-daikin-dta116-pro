@@ -8,7 +8,6 @@ from homeassistant.core import callback
 
 from .const import (
     DOMAIN, CONF_HOST, CONF_PORT, CONF_NAME, DEFAULT_PORT,
-    CONF_DEMAND_WINDOW, DEFAULT_DEMAND_WINDOW,
     CONF_DEBUG_ENABLED, CONF_DEBUG_UNIT_IDS, gateway_key,
 )
 from .gateway import DaikinGateway
@@ -46,7 +45,6 @@ class DaikinConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 title=user_input[CONF_NAME],
                 data=user_input,
                 options={
-                    CONF_DEMAND_WINDOW: DEFAULT_DEMAND_WINDOW,
                     CONF_DEBUG_ENABLED: False,
                     CONF_DEBUG_UNIT_IDS: "",
                 },
@@ -62,32 +60,31 @@ class DaikinConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     @staticmethod
     @callback
     def async_get_options_flow(config_entry):
-        return DaikinOptionsFlow(config_entry)
+        # 不傳參：新版 HA 由 framework 注入 self.config_entry，
+        # 自帶 __init__(config_entry) 會與 base class 的唯讀屬性衝突導致 500。
+        return DaikinOptionsFlow()
 
 
 class DaikinOptionsFlow(config_entries.OptionsFlow):
     """Handle options (advanced settings) for Daikin DTA116 Pro."""
-
-    def __init__(self, config_entry):
-        self.config_entry = config_entry
 
     async def async_step_init(self, user_input=None):
         if user_input is not None:
             return self.async_create_entry(title="", data=user_input)
 
         current = self.config_entry.options
+        raw_ids = current.get(CONF_DEBUG_UNIT_IDS, "")
+        if isinstance(raw_ids, list):
+            # 舊 entry 可能存成 list，先轉回逗號字串再當 schema 預設值
+            raw_ids = ", ".join(raw_ids)
         data_schema = vol.Schema({
-            vol.Optional(
-                CONF_DEMAND_WINDOW,
-                default=current.get(CONF_DEMAND_WINDOW, DEFAULT_DEMAND_WINDOW),
-            ): int,
             vol.Optional(
                 CONF_DEBUG_ENABLED,
                 default=current.get(CONF_DEBUG_ENABLED, False),
             ): bool,
             vol.Optional(
                 CONF_DEBUG_UNIT_IDS,
-                default=current.get(CONF_DEBUG_UNIT_IDS, ""),
+                default=raw_ids,
             ): str,
         })
         return self.async_show_form(step_id="init", data_schema=data_schema)

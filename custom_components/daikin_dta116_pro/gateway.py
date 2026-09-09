@@ -62,7 +62,7 @@ class ModbusPriorityLock:
 
 
 class DaikinGateway:
-    def __init__(self, hass, host, name="Daikin Gateway", port=502, debug_enabled=False, debug_unit_ids=None, demand_window=30):
+    def __init__(self, hass, host, name="Daikin Gateway", port=502, debug_enabled=False, debug_unit_ids=None):
         self._hass = hass
         self._host = host
         self._port = port
@@ -72,8 +72,10 @@ class DaikinGateway:
         self._slave_id = 1
         self._debug_enabled = debug_enabled
         self._debug_unit_ids = debug_unit_ids or []
-        self.demand_window = demand_window
-        self._client = ModbusTcpClient(host=self._host, port=self._port, timeout=10, retries=3)
+        # timeout/retries 調低：優先權鎖已序列化所有命令，單筆逾時會讓整台
+        # 網關上所有實體的 polling 一起排队。5 秒快速失敗（DTA116 忙著轉發
+        # DIII-NET 時寫入回應可能偏慢，3 秒曾誤判失敗），最壞排隊 5 秒即可接受。
+        self._client = ModbusTcpClient(host=self._host, port=self._port, timeout=5, retries=1)
         self._lock = ModbusPriorityLock()
         
         # [批次快取機制] 

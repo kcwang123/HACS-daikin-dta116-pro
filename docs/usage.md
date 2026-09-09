@@ -25,7 +25,6 @@
 
 | 選項 | 預設 | 說明 |
 |---|---|---|
-| 指令重送視窗 (demand_window) | 30 秒 | HA 下指令後的「爭奪控制權」秒數；過後面板變更一律接受（見 modbus.md §9） |
 | 啟用詳細除錯 (debug_enabled) | false | 開啟後對指定內機輸出 INFO 級通訊細節 |
 | 除錯內機清單 (debug_unit_ids) | 空 | 逗號分隔的 `unit_id`（如 `1-03, 2-05`），或 `ALL` |
 
@@ -60,4 +59,5 @@
 
 - **實體沒接回舊設定**：幾乎都是「網關名稱」與舊 YAML 的 `name` 不一致（YAML 沒寫 name 時預設 = host）。重新加入時用相同名字即可。
 - **讀不到 / 一直 unavailable**：檢查 host/port/防火牆；用 `debug_dump` 看 raw 是否為空；連續 5 次讀取失敗才會標 unavailable，屬正常防抖。
-- **面板關機 HA 又開起來**：不會。指令確認生效後 HA 交出不會 fallback（見 modbus.md §9）。
+- **下指令後 UI 秒變但冷氣晚幾秒才動**：正常。連續操作會合併 3 秒（`WRITE_COALESCE_INTERVAL`）只送最後一個值，見 modbus.md §9。
+- **面板上的操作被 HA 蓋掉**：不會。寫入前會重讀實機、只覆蓋你動過的欄位（見 modbus.md §9）。

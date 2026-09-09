@@ -13,8 +13,6 @@ CONF_HOST = "host"
 CONF_PORT = "port"
 CONF_NAME = "name"
 DEFAULT_PORT = 502
-CONF_DEMAND_WINDOW = "demand_window"
-DEFAULT_DEMAND_WINDOW = 30  # 嚴謹預設：HA 指令最多重送 30 秒，過後面板變更一律接受
 
 
 def gateway_key(host, port):
@@ -24,6 +22,9 @@ def gateway_key(host, port):
 # 通訊參數
 INTER_COMMAND_DELAY = 0.1
 CONST_MAX_BATCH_READ_SIZE = 32
+# 命令合併視窗 (trailing-edge debounce)：連續操作同一台內機時，每個新命令
+# 都重置此計時器，視窗結束後只寫入「最後一個值」。期間 UI 立即樂觀更新。
+WRITE_COALESCE_INTERVAL = 3.0
 ADDR_IN_CONN_STATUS_BASE = 2000
 
 # 31001 能力位元 (具名常數，提高可讀性)
