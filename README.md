@@ -2,6 +2,12 @@
 
 透過 **Daikin DTA116A621 Modbus TCP 網關**控制大金 DIII-NET 冷氣內機的自訂 Home Assistant 整合。
 
+## English overview
+
+An independent Home Assistant integration for Daikin DIII-NET indoor units via the DTA116A621 Modbus TCP gateway. It exposes discovered units through Home Assistant's configuration flow and device model, derives available controls from device capabilities, respects changes made at room panels, and uses a bounded retry window and communication-failure handling. Diagnostics are available to troubleshoot integration behavior. Requires a reachable compatible gateway and Home Assistant 2024.2 or later, as documented below. Hardware and firmware compatibility beyond this configuration must be verified separately.
+
+[Usage and troubleshooting](docs/usage.md) · [Protocol reference](docs/modbus.md) · [Migration](docs/migration.md)
+
 ## 功能
 
 - **UI 設定（config flow）**：網關用 HA 介面新增，host/port/name + 選項（demand_window、debug），不再需要 YAML。
